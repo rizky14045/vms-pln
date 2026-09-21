@@ -197,7 +197,7 @@
                                         class="action-btn success">
                                             <iconify-icon icon="solar:check-circle-outline"></iconify-icon>
                                         </a>
-                                    @elseif($visitor->status_level > 1 && $visitor->status_level != 5)
+                                    @elseif($visitor->status_level > 1)
                                     <a href="{{ $visitor->user->is_employee
                                             ? route('registered.approve', $visitor->id)
                                             : route('registered.edit-visitor', $visitor->id) }}"

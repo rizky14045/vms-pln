@@ -124,9 +124,15 @@ class RegisteredController extends Controller
 
     public function editVisitor($id) {
         $data['registeredPerson'] = $this->registerPersonService->getRegisteredPersonById($id);
-        if($data['registeredPerson']->is_employee || $data['registeredPerson']->status_level <= 1) {
+        $registeredPerson = $data['registeredPerson'];
+
+        // Yang jadi patokan "masih visitor" adalah flag di tabel users (sama dengan yang
+        // dipakai daftar /registered-visitor), bukan flag di baris registered_persons --
+        // baris registrasi bisa saja bertanda employee (misal daftar ulang lewat
+        // /register-employee) padahal user-nya belum dipindah jadi karyawan.
+        if(!$registeredPerson || !$registeredPerson->user || $registeredPerson->user->is_employee || $registeredPerson->status_level <= 1) {
             return abort(404);
-        } 
+        }
         $data['areas'] = $this->areaService->getAllAreas(['limit' => 1000], "employee")['data'] ;
 
         return view('pages.registered.edit-visitor', $data);
