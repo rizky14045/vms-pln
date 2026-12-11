@@ -71,4 +71,9 @@ class User extends Authenticatable implements JWTSubject
             'email' => $this->email
         ];
     }
+
+    public function registeredPersons()
+    {
+        return $this->hasMany(RegisteredPerson::class, 'user_id', 'id');
+    }
 }

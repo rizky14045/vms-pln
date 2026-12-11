@@ -160,6 +160,9 @@
                         <th class="px-4 py-3">Company</th>
                         <th class="px-4 py-3 text-center">Status</th>
                         <th class="px-4 py-3 text-center">Action</th>
+                        @role('super-admin')
+                        <th class="px-4 py-3 text-center">Perangkat</th>
+                        @endrole
                     </tr>
                 </thead>
 
@@ -215,6 +218,11 @@
                                     @endif
                                 </div>
                             </td>
+                            @role('super-admin')
+                            <td class="px-4 py-3 text-center">
+                                @include('pages.registered.partials.device-send-button')
+                            </td>
+                            @endrole
                         </tr>
                     @empty
                         <tr>
@@ -277,4 +285,5 @@ document.addEventListener('DOMContentLoaded', function () {
     }
 });
 </script>
+@include('pages.registered.partials.device-send-modal')
 @endsection

@@ -1,0 +1,301 @@
+<?php
+
+namespace App\Services;
+
+use App\FormatRequest\FormatRequestVaultsite;
+use App\Helper\FileHelper;
+use App\Models\Area;
+use App\Models\DeviceResyncLog;
+use App\Models\RegisteredPerson;
+use App\Models\User;
+use Carbon\Carbon;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Collection;
+use RuntimeException;
+use Throwable;
+
+/**
+ * Kirim data + foto user aktif ke VaultSite untuk pertama kali, satu per satu
+ * dari daftar karyawan / visitor, meniru alur "registrasi lalu di-approve".
+ * Foto diupload manual oleh super-admin untuk tiap user.
+ */
+class DeviceResyncService
+{
+    public function __construct(
+        protected VaultSiteService $vaultSiteService,
+        protected UserService $userService,
+    ) {
+    }
+
+    // =====================================================================
+    // Siapa yang dikirim
+    // =====================================================================
+
+    /**
+     * User aktif yang punya registrasi Approved yang masih berlaku.
+     * - users.status = active
+     * - registrasi terakhir berstatus Approved, atau Rejected (pengajuan dobel yang
+     *   ditolak setelah approval lama yang masih berlaku)
+     * - registrasi Approved terakhir belum lewat expired_at (karyawan: expired_at NULL)
+     *
+     * @return Collection<int, array{user: User, registration: RegisteredPerson}>
+     */
+    public function eligible(): Collection
+    {
+        $now = now();
+
+        return User::query()
+            ->where('status', 'active')
+            ->whereHas('registeredPersons', fn ($q) => $q->where('status', 'Approved'))
+            ->with(['registeredPersons' => fn ($q) => $q->orderByDesc('created_at')->orderByDesc('id')])
+            ->orderBy('id')
+            ->get()
+            ->map(function (User $user) use ($now) {
+                $latest = $user->registeredPersons->first();
+                if (!in_array($latest->status, ['Approved', 'Rejected'], true)) {
+                    return null;
+                }
+
+                $approved = $user->registeredPersons->firstWhere('status', 'Approved');
+                if ($approved->expired_at && Carbon::parse($approved->expired_at)->lt($now)) {
+                    return null;
+                }
+
+                return ['user' => $user, 'registration' => $approved];
+            })
+            ->filter()
+            ->values();
+    }
+
+    /**
+     * Status tombol "Kirim ke Server" per user untuk halaman daftar.
+     * Hanya berisi user yang eligible; user lain tidak mendapat tombol.
+     *
+     * @return array<int, array{status: string, message: ?string}> status: pending | success | failed
+     */
+    public function rowStatuses(): array
+    {
+        $ids = $this->eligible()->map(fn ($r) => $r['user']->id)->all();
+        if (!$ids) {
+            return [];
+        }
+
+        $latestLogs = DeviceResyncLog::query()
+            ->whereIn('id', DeviceResyncLog::selectRaw('MAX(id)')->whereIn('user_id', $ids)->groupBy('user_id'))
+            ->get()
+            ->keyBy('user_id');
+        $successIds = DeviceResyncLog::where('status', 'success')->whereIn('user_id', $ids)
+            ->pluck('user_id')->flip();
+
+        $statuses = [];
+        foreach ($ids as $id) {
+            if (isset($successIds[$id])) {
+                $statuses[$id] = ['status' => 'success', 'message' => null];
+            } elseif ($log = $latestLogs->get($id)) {
+                $statuses[$id] = ['status' => 'failed', 'message' => $log->message];
+            } else {
+                $statuses[$id] = ['status' => 'pending', 'message' => null];
+            }
+        }
+
+        return $statuses;
+    }
+
+    // =====================================================================
+    // Proses satu user
+    // =====================================================================
+
+    public function process(int $userId, UploadedFile $photo, ?int $processedBy = null): DeviceResyncLog
+    {
+        @set_time_limit(180);
+
+        // Sudah pernah berhasil: jangan kirim lagi dan jangan buat log baru.
+        $success = DeviceResyncLog::where('user_id', $userId)->where('status', 'success')->latest('id')->first();
+        if ($success) {
+            return $success;
+        }
+
+        $log = new DeviceResyncLog([
+            'user_id'      => $userId,
+            'processed_by' => $processedBy,
+            'status'       => 'failed',
+        ]);
+        $responses = [];
+        $step = 'validasi';
+
+        try {
+            $row = $this->eligible()->first(fn ($r) => $r['user']->id === $userId);
+            if (!$row) {
+                throw new RuntimeException('User tidak aktif / tidak punya registrasi Approved yang berlaku.');
+            }
+            /** @var User $user */
+            $user = $row['user'];
+            /** @var RegisteredPerson $registration */
+            $registration = $row['registration'];
+            $cardNo = (string) $user->id_card_number;
+
+            $log->registered_person_id = $registration->id;
+            $log->card_no = $cardNo;
+            $log->old_person_image = $registration->person_image;
+
+            $log->photo_source = mb_substr($photo->getClientOriginalName(), 0, 255);
+
+            // 1-2. Proses foto upload sama seperti saat registrasi (resize + kompres JPEG)
+            $step = 'proses_foto';
+            $base64 = FileHelper::toResizedBase64($photo, false);
+            if (!$base64) {
+                throw new RuntimeException('Foto tidak bisa dibaca / format tidak didukung.');
+            }
+
+            // 3. Cek wajah ke VaultSite (sama seperti saat registrasi)
+            $step = 'cek_wajah';
+            $check = $this->vaultSiteService->checkFacePhoto($base64);
+            $responses['FRCheckFacePhoto'] = $check;
+            if (!empty($check['error'])) {
+                throw new RuntimeException('Cek wajah gagal: ' . ($check['message'] ?? '-'));
+            }
+
+            // 4. Simpan foto ke sistem dengan format nama sistem: Person-{timestamp}.jpg
+            $step = 'simpan_foto';
+            $filename = $this->reusableFilename($userId) ?? $this->uniqueFilename();
+            $dir = public_path('uploads/person_images');
+            if (!is_dir($dir) && !mkdir($dir, 0775, true) && !is_dir($dir)) {
+                throw new RuntimeException('Tidak bisa membuat folder ' . $dir);
+            }
+            if (file_put_contents($dir . DIRECTORY_SEPARATOR . $filename, base64_decode($base64)) === false) {
+                throw new RuntimeException('Gagal menyimpan foto ke ' . $dir);
+            }
+            $log->new_person_image = $filename;
+
+            $registration->person_image = $filename;
+            $registration->save();
+
+            // 5. Area -> access level
+            $step = 'area';
+            $area = $registration->area_id ? Area::find($registration->area_id) : null;
+            if (!$area) {
+                throw new RuntimeException('Area registrasi tidak ditemukan (area_id: ' . ($registration->area_id ?? 'NULL') . ').');
+            }
+
+            // 6. Kirim kartu + data + foto (AddCard, kalau sudah ada -> UpdateCard)
+            $step = 'kirim_kartu';
+            $registration->load('user');
+            $payload = FormatRequestVaultsite::formatAddCard($registration, $area->access_no);
+
+            $add = $this->vaultSiteService->addCard($payload);
+            $responses['AddCard'] = $this->toArray($add);
+            [$ok, $msg] = $this->interpret($add, 'AddCard');
+            if (!$ok) {
+                $update = $this->vaultSiteService->updateCard($cardNo, $payload);
+                $responses['UpdateCard'] = $this->toArray($update);
+                [$ok, $msg2] = $this->interpret($update, 'UpdateCard');
+                if (!$ok) {
+                    throw new RuntimeException("AddCard gagal ({$msg}); UpdateCard gagal ({$msg2})");
+                }
+            }
+
+            // 7. Download wajah ke perangkat FR
+            $step = 'kirim_wajah';
+            $face = $this->vaultSiteService->addToFR(FormatRequestVaultsite::formatAddFace($cardNo));
+            $responses['FRDownloadCardUserFace'] = $this->toArray($face);
+            [$ok, $msg] = $this->interpret($face, 'FRDownloadCardUserFace');
+            if (!$ok) {
+                throw new RuntimeException('FRDownloadCardUserFace gagal: ' . $msg);
+            }
+
+            // 8. Tamu: kirim tanggal kedaluwarsa
+            if (!$registration->is_employee && $registration->expired_at) {
+                $step = 'kirim_expired';
+                $exp = $this->vaultSiteService->updateCardExpiryDate(
+                    $cardNo,
+                    Carbon::parse($registration->expired_at)->format('Y-m-d\TH:i:s')
+                );
+                $responses['UpdateCardExpiryDate'] = $this->toArray($exp);
+                [$ok, $msg] = $this->interpret($exp, 'UpdateCardExpiryDate');
+                if (!$ok) {
+                    throw new RuntimeException('UpdateCardExpiryDate gagal: ' . $msg);
+                }
+            }
+
+            // 9. Tandai sudah terdaftar di VaultSite (sama seperti approve)
+            if (!$user->is_registered) {
+                $this->userService->updateStatusRegistered($user);
+            }
+
+            $log->status = 'success';
+            $log->step = 'selesai';
+            $log->message = 'Berhasil dikirim';
+        } catch (Throwable $e) {
+            $log->status = 'failed';
+            $log->step = $step;
+            $log->message = str_contains($e->getMessage(), '__soapCall() on null')
+                ? 'Tidak bisa terhubung ke VaultSite (cek VAULTSITE_API_URL / jaringan ke server VaultSite).'
+                : $e->getMessage();
+        }
+
+        $log->responses = $responses;
+        $log->save();
+
+        return $log;
+    }
+
+    /**
+     * Kalau percobaan sebelumnya gagal setelah foto tersimpan, pakai lagi nama file
+     * yang sama supaya tidak menumpuk file yatim.
+     */
+    protected function reusableFilename(int $userId): ?string
+    {
+        $previous = DeviceResyncLog::where('user_id', $userId)
+            ->whereNotNull('new_person_image')
+            ->latest('id')
+            ->value('new_person_image');
+
+        return $previous && is_file(public_path('uploads/person_images/' . $previous)) ? $previous : null;
+    }
+
+    /**
+     * Format nama sistem: Person-{timestamp}.jpg (lihat FileHelper::generatedFileName).
+     * Timestamp dinaikkan 1 detik bila nama sudah dipakai, supaya tidak menimpa file lain.
+     */
+    protected function uniqueFilename(): string
+    {
+        $ts = time();
+        while (true) {
+            $name = 'Person-' . $ts . '.jpg';
+            $taken = is_file(public_path('uploads/person_images/' . $name))
+                || RegisteredPerson::where('person_image', $name)->exists();
+            if (!$taken) {
+                return $name;
+            }
+            $ts++;
+        }
+    }
+
+    /**
+     * Baca hasil SOAP. VaultSiteService mengembalikan ['error' => pesan] saat exception;
+     * selain itu objek {Operasi}Result. ErrCode "-1" dianggap gagal (sama seperti checkFacePhoto).
+     *
+     * @return array{0: bool, 1: string}
+     */
+    protected function interpret($response, string $operation): array
+    {
+        if (is_array($response) && array_key_exists('error', $response)) {
+            return [false, (string) $response['error']];
+        }
+
+        $result = is_object($response) ? ($response->{$operation . 'Result'} ?? null) : null;
+        if (is_object($result) && isset($result->ErrCode) && (string) $result->ErrCode === '-1') {
+            return [false, (string) ($result->ErrMessage ?? 'ErrCode -1')];
+        }
+        if ($result === false || (is_string($result) && strtolower($result) === 'false')) {
+            return [false, $operation . 'Result = false'];
+        }
+
+        return [true, 'OK'];
+    }
+
+    protected function toArray($value)
+    {
+        return json_decode(json_encode($value), true);
+    }
+}

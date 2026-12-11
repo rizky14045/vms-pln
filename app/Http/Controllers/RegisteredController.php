@@ -8,6 +8,7 @@ use Illuminate\Http\Request;
 use App\Services\AreaService;
 use App\Services\UserService;
 use App\Services\VaultSiteService;
+use App\Services\DeviceResyncService;
 use App\Services\RegisterPersonService;
 use App\Services\VisitorCardService;
 use RealRashid\SweetAlert\Facades\Alert;
@@ -49,6 +50,7 @@ class RegisteredController extends Controller
 
         $data['visitors'] = $this->registerPersonService
             ->getAllRegisteredPerson($filters);
+        $data['deviceSendStatuses'] = $this->deviceSendStatuses();
         return view('pages.registered.index', $data);
     }
 
@@ -69,8 +71,21 @@ class RegisteredController extends Controller
         $data['visitors'] = $this->registerPersonService
             ->getAllRegisteredPerson($filters);
         $data['inUseCards'] = $this->visitorCardService->getInUseCards();
+        $data['deviceSendStatuses'] = $this->deviceSendStatuses();
 
         return view('pages.registered.index-visitor', $data);
+    }
+
+    /**
+     * Status tombol "Kirim ke Server" per user (hanya untuk super-admin).
+     */
+    protected function deviceSendStatuses(): array
+    {
+        if (!auth()->user()?->hasRole('super-admin')) {
+            return [];
+        }
+
+        return app(DeviceResyncService::class)->rowStatuses();
     }
 
     public function export(Request $request)
