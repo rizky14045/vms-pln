@@ -6,6 +6,7 @@ use App\Http\Controllers\HomeController;
 use App\Http\Controllers\DeviceController;
 use App\Http\Controllers\ProductController;
 use App\Http\Controllers\DashboardController;
+use App\Http\Controllers\DeviceResyncController;
 use App\Http\Controllers\MyProfileController;
 use App\Http\Controllers\RegisteredController;
 use App\Http\Controllers\VisitorCardController;
@@ -28,7 +29,6 @@ Route::get('/register-employee', [HomeController::class, 'registerEmployee'])->n
 Route::post('/register-request', [HomeController::class, 'registerRequest'])->name('register-request');
 Route::get('/register-visitors', [HomeController::class, 'registerVisitor'])->name('register-visitor');
 Route::post('/register-visitor-request', [HomeController::class, 'registerVisitorRequest'])->name('register-visitor-request');
-Route::get('/base64', [HomeController::class, 'testBase']);
 
 
 Route::middleware('guest')->group(function () {
@@ -41,6 +41,10 @@ Route::middleware('guest')->group(function () {
 
 Route::middleware('auth')->group(function () {
     Route::get('/dashboard', [DashboardController::class, 'index'])->name('dashboard');
+
+    // Kirim data & foto (upload manual) user aktif ke perangkat (VaultSite), per baris di daftar karyawan / visitor
+    Route::post('/device-resync/{user}', [DeviceResyncController::class, 'process'])
+        ->middleware('role:super-admin')->whereNumber('user')->name('device-resync.process');
     Route::get('/my-profile', [MyProfileController::class, 'index'])->name('my-profile');
     Route::put('/change-password', [MyProfileController::class, 'changePassword'])->name('change-password');
     Route::post('/logout', [AuthenticationController::class, 'logout'])->name('logout');

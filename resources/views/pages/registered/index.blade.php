@@ -103,6 +103,9 @@
                         <th class="px-4 py-3">Name</th>
                         <th class="px-4 py-3 text-center">Status</th>
                         <th class="px-4 py-3 text-center">Action</th>
+                        @role('super-admin')
+                        <th class="px-4 py-3 text-center">Perangkat</th>
+                        @endrole
                     </tr>
                 </thead>
 
@@ -150,6 +153,11 @@
                                    </div>
                                 @endif
                             </td>
+                            @role('super-admin')
+                            <td class="px-4 py-3 text-center">
+                                @include('pages.registered.partials.device-send-button')
+                            </td>
+                            @endrole
                         </tr>
                     @empty
                         <tr>
@@ -165,4 +173,5 @@
       </div>
    </div>
 </div>
+@include('pages.registered.partials.device-send-modal')
 @endsection
