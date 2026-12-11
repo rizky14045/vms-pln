@@ -13,14 +13,13 @@ class DeviceResyncController extends Controller
     }
 
     /**
-     * Kirim data + foto (upload manual) satu user ke VaultSite untuk pertama kali.
+     * Kirim data + foto satu user (foto otomatis dari folder IMPORT FOTO, atau upload manual) ke VaultSite untuk pertama kali.
      */
     public function process(Request $request, int $user): JsonResponse
     {
         $request->validate([
-            'person_image' => 'required|file|image|mimes:png,jpeg,jpg|max:10240',
+            'person_image' => 'nullable|file|image|mimes:png,jpeg,jpg|max:10240',
         ], [
-            'person_image.required' => 'Foto wajib dipilih.',
             'person_image.image'    => 'File harus berupa gambar.',
             'person_image.mimes'    => 'Format foto harus PNG, JPEG, atau JPG.',
             'person_image.max'      => 'Ukuran foto maksimal 10 MB.',

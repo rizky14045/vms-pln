@@ -51,6 +51,7 @@ class RegisteredController extends Controller
         $data['visitors'] = $this->registerPersonService
             ->getAllRegisteredPerson($filters);
         $data['deviceSendStatuses'] = $this->deviceSendStatuses();
+        $data['deviceSendFolderError'] = $data['deviceSendStatuses'] ? app(DeviceResyncService::class)->photoFolderError() : null;
         return view('pages.registered.index', $data);
     }
 
@@ -72,6 +73,7 @@ class RegisteredController extends Controller
             ->getAllRegisteredPerson($filters);
         $data['inUseCards'] = $this->visitorCardService->getInUseCards();
         $data['deviceSendStatuses'] = $this->deviceSendStatuses();
+        $data['deviceSendFolderError'] = $data['deviceSendStatuses'] ? app(DeviceResyncService::class)->photoFolderError() : null;
 
         return view('pages.registered.index-visitor', $data);
     }

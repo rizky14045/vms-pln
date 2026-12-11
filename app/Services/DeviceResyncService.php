@@ -17,10 +17,22 @@ use Throwable;
 /**
  * Kirim data + foto user aktif ke VaultSite untuk pertama kali, satu per satu
  * dari daftar karyawan / visitor, meniru alur "registrasi lalu di-approve".
- * Foto diupload manual oleh super-admin untuk tiap user.
+ * Foto otomatis diambil dari export perangkat FR (folder IMPORT_FOTO_PATH);
+ * kalau tidak ada, super-admin bisa upload foto manual.
+ * Akses level = access_no dari area registrasi (sama seperti saat approve).
  */
 class DeviceResyncService
 {
+    /**
+     * Pengecualian: nomor kartu di sistem => nomor kartu yang dipakai di perangkat.
+     * RULY FIRMANSYAH (user #396) terdaftar di perangkat dengan kartu manual 0012345678.
+     */
+    public const CARD_ALIASES = [
+        '2511250394' => '0012345678',
+    ];
+
+    protected ?array $photoMap = null;
+
     public function __construct(
         protected VaultSiteService $vaultSiteService,
         protected UserService $userService,
@@ -71,7 +83,7 @@ class DeviceResyncService
      * Status tombol "Kirim ke Server" per user untuk halaman daftar.
      * Hanya berisi user yang eligible; user lain tidak mendapat tombol.
      *
-     * @return array<int, array{status: string, message: ?string}> status: pending | success | failed
+     * @return array<int, array{status: string, message: ?string, has_photo: bool}> status: pending | success | failed
      */
     public function rowStatuses(): array
     {
@@ -87,6 +99,8 @@ class DeviceResyncService
         $successIds = DeviceResyncLog::where('status', 'success')->whereIn('user_id', $ids)
             ->pluck('user_id')->flip();
 
+        $cards = User::whereIn('id', $ids)->pluck('id_card_number', 'id');
+
         $statuses = [];
         foreach ($ids as $id) {
             if (isset($successIds[$id])) {
@@ -98,14 +112,140 @@ class DeviceResyncService
             }
         }
 
+        foreach ($statuses as $id => &$row) {
+            $row['has_photo'] = $this->photoFolderError() === null && $this->findPhoto($cards[$id] ?? null) !== null;
+        }
+
         return $statuses;
+    }
+
+    // =====================================================================
+    // Foto dari export perangkat (folder IMPORT_FOTO_PATH)
+    // =====================================================================
+
+    /**
+     * Pesan error kalau folder foto belum siap, null kalau aman.
+     */
+    public function photoFolderError(): ?string
+    {
+        try {
+            $this->photoMap();
+            return null;
+        } catch (RuntimeException $e) {
+            return $e->getMessage();
+        }
+    }
+
+    public function basePath(): string
+    {
+        $path = rtrim((string) config('services.import_foto.path'), '\\/');
+        if ($path === '' || !is_dir($path)) {
+            throw new RuntimeException('IMPORT_FOTO_PATH belum diatur atau folder tidak ditemukan: ' . ($path ?: '(kosong)'));
+        }
+
+        return $path;
+    }
+
+    /**
+     * Peta nomor kartu perangkat (qrCode / idcardNum) => info foto.
+     *
+     * @return array<string, array{device_person_id: int, path: string, file: string}>
+     */
+    public function photoMap(): array
+    {
+        if ($this->photoMap !== null) {
+            return $this->photoMap;
+        }
+
+        $base = $this->basePath();
+        $csvPath = null;
+        foreach (['personNew', 'person'] as $dir) {
+            $candidate = $base . DIRECTORY_SEPARATOR . $dir . DIRECTORY_SEPARATOR . 'personData_1.csv';
+            if (is_file($candidate)) {
+                $csvPath = $candidate;
+                break;
+            }
+        }
+        if (!$csvPath) {
+            throw new RuntimeException('File personNew/personData_1.csv tidak ditemukan di ' . $base);
+        }
+
+        $picDir = $base . DIRECTORY_SEPARATOR . 'userpic';
+        if (!is_dir($picDir)) {
+            throw new RuntimeException('Folder userpic tidak ditemukan di ' . $base);
+        }
+
+        // personId => file foto (ambil index terkecil kalau ada lebih dari satu)
+        $photos = [];
+        foreach (scandir($picDir) as $file) {
+            if (!preg_match('/^(\d+)_\d+_\d+_\d+_\d+_(\d+)\.jpe?g$/i', $file, $m)) {
+                continue;
+            }
+            $personId = (int) $m[1];
+            $index = (int) $m[2];
+            if (!isset($photos[$personId]) || $index < $photos[$personId]['index']) {
+                $photos[$personId] = ['file' => $file, 'index' => $index];
+            }
+        }
+
+        // CSV: beberapa baris "tip" di atas, lalu header yang diawali "personId"
+        $content = preg_replace('/^\xEF\xBB\xBF/', '', file_get_contents($csvPath));
+        $lines = preg_split('/\r\n|\n|\r/', $content);
+        $header = null;
+        $map = [];
+        foreach ($lines as $line) {
+            if ($header === null) {
+                if (str_starts_with($line, 'personId')) {
+                    $header = array_map('trim', str_getcsv($line, ',', '"', ''));
+                }
+                continue;
+            }
+            if (trim($line) === '') {
+                continue;
+            }
+            $values = array_map('trim', str_getcsv($line, ',', '"', ''));
+            if (count($values) !== count($header)) {
+                continue;
+            }
+            $row = array_combine($header, $values);
+            $personId = (int) $row['personId'];
+            if (!isset($photos[$personId])) {
+                continue;
+            }
+            $info = [
+                'device_person_id' => $personId,
+                'file'             => $photos[$personId]['file'],
+                'path'             => $picDir . DIRECTORY_SEPARATOR . $photos[$personId]['file'],
+            ];
+            foreach (['qrCode', 'idcardNum'] as $col) {
+                if (($row[$col] ?? '') !== '') {
+                    $map[$row[$col]] ??= $info;
+                }
+            }
+        }
+
+        return $this->photoMap = $map;
+    }
+
+    public function findPhoto(?string $cardNo): ?array
+    {
+        if (!$cardNo) {
+            return null;
+        }
+        $deviceCard = self::CARD_ALIASES[$cardNo] ?? $cardNo;
+
+        try {
+            return $this->photoMap()[$deviceCard] ?? null;
+        } catch (RuntimeException) {
+            return null;
+        }
     }
 
     // =====================================================================
     // Proses satu user
     // =====================================================================
 
-    public function process(int $userId, UploadedFile $photo, ?int $processedBy = null): DeviceResyncLog
+    public function process(int $userId, ?UploadedFile $photo = null, ?int $processedBy = null): DeviceResyncLog
     {
         @set_time_limit(180);
 
@@ -138,9 +278,21 @@ class DeviceResyncService
             $log->card_no = $cardNo;
             $log->old_person_image = $registration->person_image;
 
-            $log->photo_source = mb_substr($photo->getClientOriginalName(), 0, 255);
+            // 1. Foto: upload manual, atau otomatis dari folder export perangkat
+            $step = 'cari_foto';
+            if ($photo) {
+                $log->photo_source = mb_substr('upload: ' . $photo->getClientOriginalName(), 0, 255);
+            } else {
+                $found = $this->findPhoto($cardNo);
+                if (!$found) {
+                    $reason = $this->photoFolderError() ?? 'Foto untuk kartu ' . $cardNo . ' tidak ada di folder IMPORT FOTO.';
+                    throw new RuntimeException($reason . ' Silakan upload foto manual.');
+                }
+                $photo = new UploadedFile($found['path'], $found['file'], 'image/jpeg', null, true);
+                $log->photo_source = $found['file'];
+            }
 
-            // 1-2. Proses foto upload sama seperti saat registrasi (resize + kompres JPEG)
+            // 2. Proses foto sama seperti saat registrasi (resize + kompres JPEG)
             $step = 'proses_foto';
             $base64 = FileHelper::toResizedBase64($photo, false);
             if (!$base64) {

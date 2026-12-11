@@ -31,4 +31,10 @@ return [
         'region' => env('AWS_DEFAULT_REGION', 'us-east-1'),
     ],
 
+    // Folder hasil export perangkat face recognition, untuk foto otomatis tombol "Kirim ke Server".
+    // Isi wajib: userpic/*.jpg dan personNew/personData_1.csv (atau person/personData_1.csv).
+    'import_foto' => [
+        'path' => env('IMPORT_FOTO_PATH'),
+    ],
+
 ];
