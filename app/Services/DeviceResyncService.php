@@ -36,6 +36,7 @@ class DeviceResyncService
     public function __construct(
         protected VaultSiteService $vaultSiteService,
         protected UserService $userService,
+        protected FrDeviceService $frDeviceService,
     ) {
     }
 
@@ -334,6 +335,25 @@ class DeviceResyncService
             //    belum ada) tidak menghentikan proses; responsnya tetap dicatat di log.
             //    Untuk kartu dengan alias (RULY), kartu manual lama di perangkat ikut dihapus.
             $step = 'hapus_lama';
+
+            // 6a. Langsung ke perangkat FR (LAN API): hapus person lama (personId dari export
+            //     perangkat) + fotonya, hanya kalau person itu memang memegang kartu ini.
+            $frNote = '';
+            $devicePerson = $this->findPhoto($cardNo);
+            if ($devicePerson && $this->frDeviceService->isConfigured()) {
+                $fr = $this->frDeviceService->deletePersonIfCardMatches(
+                    (string) $devicePerson['device_person_id'],
+                    self::CARD_ALIASES[$cardNo] ?? $cardNo
+                );
+                $responses['FR_LAN_person_delete:' . $devicePerson['device_person_id']] = $fr;
+                $sum = FrDeviceService::summarize($fr);
+                $frNote = ' | FR langsung (person ' . $devicePerson['device_person_id'] . '): '
+                    . implode(', ', array_map(fn ($k, $v) => "{$k} {$v}", array_keys($sum), $sum));
+            } elseif ($devicePerson) {
+                $frNote = ' | FR langsung dilewati (FR_DEVICE_IPS / FR_DEVICE_PASSWORD belum diatur)';
+            }
+
+            // 6b. Lewat VaultSite
             $cardsToDelete = array_values(array_unique(array_filter([$cardNo, self::CARD_ALIASES[$cardNo] ?? null])));
             foreach ($cardsToDelete as $oldCard) {
                 $responses['FRDeleteCardUserFace:' . $oldCard] = $this->toArray($this->vaultSiteService->deleteFaceCard($oldCard));
@@ -390,7 +410,7 @@ class DeviceResyncService
 
             $log->status = 'success';
             $log->step = 'selesai';
-            $log->message = 'Berhasil dikirim';
+            $log->message = 'Berhasil dikirim' . $frNote;
         } catch (Throwable $e) {
             $log->status = 'failed';
             $log->step = $step;

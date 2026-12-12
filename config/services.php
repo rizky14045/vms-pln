@@ -39,6 +39,14 @@ return [
         'resync_delay' => env('VAULTSITE_RESYNC_DELAY', 3),
     ],
 
+    // Perangkat FR (Uface) LAN API, untuk hapus person lama langsung di perangkat.
+    'fr_device' => [
+        'ips'      => env('FR_DEVICE_IPS', ''),   // dipisah koma
+        'password' => env('FR_DEVICE_PASSWORD'),
+        'port'     => env('FR_DEVICE_PORT', 8090),
+        'timeout'  => env('FR_DEVICE_TIMEOUT', 5),
+    ],
+
     'import_foto' => [
         'path' => env('IMPORT_FOTO_PATH'),
     ],
