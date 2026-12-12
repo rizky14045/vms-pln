@@ -329,7 +329,19 @@ class DeviceResyncService
                 throw new RuntimeException('Area registrasi tidak ditemukan (area_id: ' . ($registration->area_id ?? 'NULL') . ').');
             }
 
-            // 6. Kirim kartu + data + foto (AddCard, kalau sudah ada -> UpdateCard)
+            // 6. Hapus data lama di VaultSite & perangkat dulu (wajah lalu kartu), supaya
+            //    tidak bentrok dengan data lama di perangkat FR. Gagal hapus (mis. kartu
+            //    belum ada) tidak menghentikan proses; responsnya tetap dicatat di log.
+            //    Untuk kartu dengan alias (RULY), kartu manual lama di perangkat ikut dihapus.
+            $step = 'hapus_lama';
+            $cardsToDelete = array_values(array_unique(array_filter([$cardNo, self::CARD_ALIASES[$cardNo] ?? null])));
+            foreach ($cardsToDelete as $oldCard) {
+                $responses['FRDeleteCardUserFace:' . $oldCard] = $this->toArray($this->vaultSiteService->deleteFaceCard($oldCard));
+                $responses['DeleteCard:' . $oldCard] = $this->toArray($this->vaultSiteService->deleteCard($oldCard));
+            }
+            $this->pause();
+
+            // 7. Kirim kartu + data + foto (AddCard, kalau masih ada -> UpdateCard)
             $step = 'kirim_kartu';
             $registration->load('user');
             $payload = FormatRequestVaultsite::formatAddCard($registration, $area->access_no);
@@ -346,7 +358,9 @@ class DeviceResyncService
                 }
             }
 
-            // 7. Download wajah ke perangkat FR
+            // 8. Beri jeda supaya data orang selesai terdaftar di perangkat, baru download wajah
+            //    (mencegah "Staff ID does not exist" di Card Utility)
+            $this->pause();
             $step = 'kirim_wajah';
             $face = $this->vaultSiteService->addToFR(FormatRequestVaultsite::formatAddFace($cardNo));
             $responses['FRDownloadCardUserFace'] = $this->toArray($face);
@@ -355,7 +369,7 @@ class DeviceResyncService
                 throw new RuntimeException('FRDownloadCardUserFace gagal: ' . $msg);
             }
 
-            // 8. Tamu: kirim tanggal kedaluwarsa
+            // 9. Tamu: kirim tanggal kedaluwarsa
             if (!$registration->is_employee && $registration->expired_at) {
                 $step = 'kirim_expired';
                 $exp = $this->vaultSiteService->updateCardExpiryDate(
@@ -369,7 +383,7 @@ class DeviceResyncService
                 }
             }
 
-            // 9. Tandai sudah terdaftar di VaultSite (sama seperti approve)
+            // 10. Tandai sudah terdaftar di VaultSite (sama seperti approve)
             if (!$user->is_registered) {
                 $this->userService->updateStatusRegistered($user);
             }
@@ -389,6 +403,17 @@ class DeviceResyncService
         $log->save();
 
         return $log;
+    }
+
+    /**
+     * Jeda antar perintah VaultSite (detik), lihat config services.vaultsite.resync_delay.
+     */
+    protected function pause(): void
+    {
+        $seconds = (int) config('services.vaultsite.resync_delay', 3);
+        if ($seconds > 0) {
+            sleep($seconds);
+        }
     }
 
     /**

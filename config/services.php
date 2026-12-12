@@ -33,6 +33,12 @@ return [
 
     // Folder hasil export perangkat face recognition, untuk foto otomatis tombol "Kirim ke Server".
     // Isi wajib: userpic/*.jpg dan personNew/personData_1.csv (atau person/personData_1.csv).
+    // Jeda (detik) antar perintah VaultSite saat "Kirim ke Server": setelah hapus data lama,
+    // dan setelah AddCard sebelum download wajah ke perangkat FR.
+    'vaultsite' => [
+        'resync_delay' => env('VAULTSITE_RESYNC_DELAY', 3),
+    ],
+
     'import_foto' => [
         'path' => env('IMPORT_FOTO_PATH'),
     ],
